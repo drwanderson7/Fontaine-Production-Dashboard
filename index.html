@@ -275,6 +275,10 @@
             };
 
             const pastAvgs = { 1: 4.9, 2: 2.52, 3: 2.76, 4: 6.1 }; 
+            // Weekly production goals per line, sourced from the "Per Day per Line" workbook's
+            // fixed per-day/per-week goal columns (per-day goal x 5-day work week). Line 5 has
+            // no goal defined in that workbook, so it's intentionally omitted here.
+            const weeklyGoals = { 1: 7, 2: 3, 3: 3, 4: 10, 6: 2, 7: 3 };
             const formattedCharts = [];
             for (let i = 1; i <= 7; i++) {
                 const chartPoints = [];
@@ -301,6 +305,7 @@
                 total: linesData[i].total,
                 avg: parseFloat(avg),
                 pastAvg: pastAvgs[i] || null, 
+                goal: weeklyGoals[i] || null,
                 color: lineColors[i], 
                 otdAvg: otdAvg, 
                 data: chartPoints
@@ -331,7 +336,11 @@
             const heatmapData = [];
             for (let i = 1; i <= 7; i++) {
                 const lineAvg = formattedCharts[i - 1].avg;
-                const row = { line: i, lineAvg };
+                // Avg/Day approximates a 5-day production work week (no per-week days-worked
+                // field exists in the trailer completion export, only monthly totals in the
+                // separate goals workbook), so this is weekly avg / 5, not a measured figure.
+                const avgDay = parseFloat((lineAvg / 5).toFixed(2));
+                const row = { line: i, lineAvg, avgDay };
                 allWeekNums.forEach(w => {
                     row[`w${w}`] = linesData[i].weeks[w] !== undefined ? linesData[i].weeks[w] : null;
                 });
@@ -1051,13 +1060,13 @@
                     <div className="print-page bg-white p-6 md:p-8 rounded-xl shadow-sm border border-slate-200/60 mb-8 print:mb-0 print:p-6">
                         <div className="border-b border-slate-200 pb-4 print:border-none print:pb-0 mb-6">
                             <h1 className="text-2xl print:text-xl font-bold text-slate-900 tracking-tight">Production Dashboard</h1>
-                            <p className="text-sm text-slate-500 mt-1">Year-over-Year Comparison by Line — 2026 vs 2025</p>
+                            <p className="text-sm text-slate-500 mt-1">Year-over-Year Comparison by Line — 2023–2026</p>
                         </div>
-                        {/* 2026 vs 2025 Avg Comparison Chart */}
+                        {/* 2023-2026 Avg Comparison Chart */}
                         <div className="bg-white p-6 rounded-xl border border-slate-200/60 shadow-sm">
                             <div className="flex items-center justify-between mb-1">
                                 <div>
-                                    <h3 className="text-lg font-bold text-slate-900">Weekly Avg by Line — 2026 vs 2025</h3>
+                                    <h3 className="text-lg font-bold text-slate-900">Weekly Avg by Line — 2023–2026</h3>
                                     <p className="text-sm text-slate-500 mt-0.5">Average trailers completed per week for each build line</p>
                                 </div>
                             </div>
@@ -1065,18 +1074,30 @@
                                 <ResponsiveContainer width="100%" height="100%">
                                     <BarChart
                                         data={(() => {
-                                            const pastAvgs = { 1: 4.9, 2: 2.52, 3: 2.76, 4: 6.1 };
+                                            // Full-year weekly averages for completed years, computed from the
+                                            // "Per Day per Line" workbook (annual trailer total / 50 working
+                                            // weeks — the same divisor that reproduces the existing 2025 figures
+                                            // exactly). 2026 stays live from the uploaded weekly data since the
+                                            // year is still in progress.
+                                            const historicalAvgs = {
+                                                1: { 2023: 5.26, 2024: 5.24, 2025: 4.9 },
+                                                2: { 2023: 2.22, 2024: 2.96, 2025: 2.52 },
+                                                3: { 2023: 2.5,  2024: 2.56, 2025: 2.76 },
+                                                4: { 2023: 9.02, 2024: 4.3,  2025: 6.1 },
+                                            };
                                             return displayData.charts
                                                 .filter(c => c.line <= 4)
                                                 .map(c => ({
                                                     name: `Line ${c.line}`,
+                                                    '2023 Avg': historicalAvgs[c.line][2023],
+                                                    '2024 Avg': historicalAvgs[c.line][2024],
+                                                    '2025 Avg': historicalAvgs[c.line][2025],
                                                     '2026 Avg': c.avg,
-                                                    '2025 Avg': pastAvgs[c.line] || null,
                                                 }));
                                         })()}
                                         margin={{ top: 20, right: 24, left: -10, bottom: 0 }}
-                                        barCategoryGap="28%"
-                                        barGap={4}
+                                        barCategoryGap="20%"
+                                        barGap={3}
                                     >
                                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                                         <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 13, fontWeight: 600 }} dy={8} />
@@ -1084,17 +1105,21 @@
                                         <Tooltip
                                             content={({ active, payload, label }) => {
                                                 if (!active || !payload || !payload.length) return null;
-                                                const val26 = payload.find(p => p.dataKey === '2026 Avg');
+                                                const val23 = payload.find(p => p.dataKey === '2023 Avg');
+                                                const val24 = payload.find(p => p.dataKey === '2024 Avg');
                                                 const val25 = payload.find(p => p.dataKey === '2025 Avg');
+                                                const val26 = payload.find(p => p.dataKey === '2026 Avg');
                                                 const delta = val26 && val25 ? (val26.value - val25.value) : null;
                                                 return (
                                                     <div className="bg-white p-3 border border-slate-200 shadow-lg rounded-md text-sm">
                                                         <p className="font-semibold text-slate-800 mb-1">{label}</p>
-                                                        {val26 && <p style={{ color: val26.fill }} className="font-medium">2026: {val26.value}</p>}
+                                                        {val23 && <p style={{ color: '#94a3b8' }} className="font-medium">2023: {val23.value}</p>}
+                                                        {val24 && <p style={{ color: '#94a3b8' }} className="font-medium">2024: {val24.value}</p>}
                                                         {val25 && <p style={{ color: '#94a3b8' }} className="font-medium">2025: {val25.value}</p>}
+                                                        {val26 && <p style={{ color: val26.fill }} className="font-medium">2026: {val26.value}</p>}
                                                         {delta !== null && (
                                                             <p className={`font-bold mt-1 ${delta >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-                                                                YoY: {delta >= 0 ? '+' : ''}{delta.toFixed(2)} / wk
+                                                                YoY ('25→'26): {delta >= 0 ? '+' : ''}{delta.toFixed(2)} / wk
                                                             </p>
                                                         )}
                                                     </div>
@@ -1108,31 +1133,49 @@
                                             wrapperStyle={{ fontSize: 13, paddingTop: 8 }}
                                             formatter={(value) => <span style={{ color: '#475569', fontWeight: 600 }}>{value}</span>}
                                         />
-                                        <Bar dataKey="2026 Avg" radius={[4, 4, 0, 0]} maxBarSize={48} isAnimationActive={!isPreparingPrint}>
+                                        <Bar dataKey="2023 Avg" fill="#e2e8f0" radius={[4, 4, 0, 0]} maxBarSize={36} isAnimationActive={!isPreparingPrint}>
+                                            <LabelList dataKey="2023 Avg" position="top" style={{ fill: '#94a3b8', fontSize: 11, fontWeight: 600 }} />
+                                        </Bar>
+                                        <Bar dataKey="2024 Avg" fill="#cbd5e1" radius={[4, 4, 0, 0]} maxBarSize={36} isAnimationActive={!isPreparingPrint}>
+                                            <LabelList dataKey="2024 Avg" position="top" style={{ fill: '#94a3b8', fontSize: 11, fontWeight: 600 }} />
+                                        </Bar>
+                                        <Bar dataKey="2025 Avg" fill="#94a3b8" radius={[4, 4, 0, 0]} maxBarSize={36} isAnimationActive={!isPreparingPrint}>
+                                            <LabelList dataKey="2025 Avg" position="top" style={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }} />
+                                        </Bar>
+                                        <Bar dataKey="2026 Avg" radius={[4, 4, 0, 0]} maxBarSize={36} isAnimationActive={!isPreparingPrint}>
                                             {displayData.charts.filter(c => c.line <= 4).map((c) => (
                                                 <Cell key={c.line} fill={({ 1: '#0f172a', 2: '#ea580c', 3: '#2563eb', 4: '#16a34a' })[c.line]} />
                                             ))}
                                             <LabelList dataKey="2026 Avg" position="top" style={{ fill: '#1e293b', fontSize: 12, fontWeight: 700 }} />
-                                        </Bar>
-                                        <Bar dataKey="2025 Avg" fill="#cbd5e1" radius={[4, 4, 0, 0]} maxBarSize={48} isAnimationActive={!isPreparingPrint}>
-                                            <LabelList dataKey="2025 Avg" position="top" style={{ fill: '#94a3b8', fontSize: 12, fontWeight: 600 }} />
                                         </Bar>
                                     </BarChart>
                                 </ResponsiveContainer>
                             </div>
                             <div className="flex gap-3 mt-4 flex-wrap">
                                 {displayData.charts.filter(c => c.line <= 4).map(c => {
-                                    const past = { 1: 4.9, 2: 2.52, 3: 2.76, 4: 6.1 }[c.line];
+                                    const historicalAvgs = {
+                                        1: { 2023: 5.26, 2024: 5.24, 2025: 4.9 },
+                                        2: { 2023: 2.22, 2024: 2.96, 2025: 2.52 },
+                                        3: { 2023: 2.5,  2024: 2.56, 2025: 2.76 },
+                                        4: { 2023: 9.02, 2024: 4.3,  2025: 6.1 },
+                                    };
+                                    const past = historicalAvgs[c.line] && historicalAvgs[c.line][2025];
                                     if (!past) return null;
                                     const delta = c.avg - past;
                                     const pct = past > 0 ? ((delta / past) * 100).toFixed(1) : 0;
                                     const lineColor = ({ 1: '#0f172a', 2: '#ea580c', 3: '#2563eb', 4: '#16a34a' })[c.line];
                                     const isUp = delta >= 0;
                                     return (
-                                        <div key={c.line} className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm" style={{ borderColor: lineColor + '33', backgroundColor: lineColor + '0d' }}>
+                                        <div key={c.line} className="flex items-center gap-2 px-3 py-2 rounded-lg border text-sm flex-wrap" style={{ borderColor: lineColor + '33', backgroundColor: lineColor + '0d' }}>
                                             <span className="font-bold" style={{ color: lineColor }}>Line {c.line}</span>
                                             <span className="text-slate-400 mx-1">|</span>
-                                            <span className="text-slate-500">{c.avg} <span className="text-slate-400">vs</span> {past}</span>
+                                            <span className="text-slate-400">'23: {historicalAvgs[c.line][2023]}</span>
+                                            <span className="text-slate-300">→</span>
+                                            <span className="text-slate-400">'24: {historicalAvgs[c.line][2024]}</span>
+                                            <span className="text-slate-300">→</span>
+                                            <span className="text-slate-500">'25: {historicalAvgs[c.line][2025]}</span>
+                                            <span className="text-slate-300">→</span>
+                                            <span className="text-slate-700 font-semibold">'26: {c.avg}</span>
                                             <span className={`font-bold ${isUp ? 'text-emerald-600' : 'text-red-500'}`}>
                                                 {isUp ? '▲' : '▼'} {Math.abs(pct)}%
                                             </span>
@@ -1170,6 +1213,7 @@
                                                 <th key={w} className="text-center text-slate-400 font-medium py-2 px-1" style={{ minWidth: compact ? 40 : 44 }}>W{w}</th>
                                             ))}
                                             <th className="text-center text-slate-500 font-semibold py-2 px-2 w-16">Avg</th>
+                                            <th className="text-center text-slate-500 font-semibold py-2 px-2 w-16">Avg/Day</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -1205,6 +1249,11 @@
                                                             {row.lineAvg}
                                                         </div>
                                                     </td>
+                                                    <td className="py-1 px-2 text-center">
+                                                        <div className="rounded w-12 h-8 mx-auto flex items-center justify-center font-bold text-xs bg-slate-50 text-slate-500">
+                                                            {row.avgDay}
+                                                        </div>
+                                                    </td>
                                                 </tr>
                                             );
                                         })}
@@ -1221,6 +1270,7 @@
                                             <span>{label}</span>
                                         </div>
                                     ))}
+                                    <span className="text-slate-400 italic">Avg/Day assumes a 5-day production week</span>
                                 </div>
                             );
 
@@ -1270,6 +1320,12 @@
                                     '25 Avg: {chart.pastAvg}
                                     </div>
                                 )}
+                                {chart.goal !== null && (
+                                    <div className="flex items-center gap-2 px-3 py-1 bg-emerald-50 text-emerald-700 rounded font-semibold text-sm border border-emerald-100 print:bg-[#ecfdf5] print:text-[#047857] print:border-[#d1fae5]">
+                                    <span className="w-4 border-t-2 border-dashed border-emerald-500 print:border-[#10b981]"></span>
+                                    Goal: {chart.goal} / wk
+                                    </div>
+                                )}
                                 </div>
                             </div>
 
@@ -1302,6 +1358,13 @@
                                         y={chart.pastAvg} 
                                         stroke="#64748b" 
                                         strokeDasharray="4 4" 
+                                    />
+                                    )}
+                                    {chart.goal !== null && (
+                                    <ReferenceLine 
+                                        y={chart.goal} 
+                                        stroke="#10b981" 
+                                        strokeDasharray="2 2" 
                                     />
                                     )}
                                     <Bar dataKey="production" fill={chart.color} radius={[4, 4, 0, 0]} maxBarSize={60} isAnimationActive={!isPreparingPrint}>
