@@ -83,6 +83,27 @@
             return result;
         }
 
+        // Counts business days (Mon-Fri) from `from` to `to`. Positive when `to` is
+        // after `from` (late), negative when `to` is before `from` (early), 0 when
+        // they land on the same day (on time). Used to derive a true signed OTD from
+        // Due Date vs Date Completed, since the source system's own OTD column
+        // flattens every early completion to "1" regardless of margin.
+        function businessDaysBetween(from, to) {
+            let start = new Date(from), end = new Date(to);
+            start.setHours(0, 0, 0, 0);
+            end.setHours(0, 0, 0, 0);
+            let sign = 1;
+            if (start > end) { const tmp = start; start = end; end = tmp; sign = -1; }
+            let count = 0;
+            const cur = new Date(start);
+            while (cur < end) {
+                cur.setDate(cur.getDate() + 1);
+                const day = cur.getDay();
+                if (day !== 0 && day !== 6) count++;
+            }
+            return count * sign;
+        }
+
         function processData(csvText) {
             const parsed = parseCSV(csvText);
             let headerRowIdx = -1;
@@ -102,6 +123,7 @@
             const weekIdx    = headers.findIndex(h => h === 'week completed' || h === 'week #');
             const lineIdx    = headers.findIndex(h => h.includes('build line'));
             const otdIdx     = headers.findIndex(h => h === 'otd');
+            const dueIdx     = headers.findIndex(h => h === 'due date');
 
             if (dateIdx === -1 || lineIdx === -1) throw new Error("Missing required columns for processing.");
 
@@ -116,10 +138,27 @@
                 const weekStr = weekIdx !== -1 ? (row[weekIdx] || '') : '';
                 const buildLineStr = row[lineIdx] || '';
                 
-                let otd = null;
+                let otdReported = null;
                 if (otdIdx !== -1 && row[otdIdx] !== undefined && row[otdIdx].trim() !== '') {
                 const parsedOtd = parseFloat(row[otdIdx].replace(/,/g, ''));
-                if (!isNaN(parsedOtd)) otd = parsedOtd;
+                if (!isNaN(parsedOtd)) otdReported = parsedOtd;
+                }
+
+                // True signed OTD: Date Completed vs Due Date, in business days.
+                // Negative = finished early, 0 = on time, positive = days late.
+                // This replaces the source system's own OTD column, which flattens
+                // every early completion to a flat "1" regardless of how early it was
+                // (so a truly 1-day-late unit was indistinguishable from a unit
+                // finished a month early). Falls back to the reported field only when
+                // Due Date is missing so older exports without it still work.
+                let otd = otdReported;
+                const dueStr = dueIdx !== -1 ? (row[dueIdx] || '') : '';
+                if (dueStr && dateStr) {
+                const dueDate = new Date(dueStr);
+                const completedDate = new Date(dateStr);
+                if (!isNaN(dueDate) && !isNaN(completedDate)) {
+                    otd = businessDaysBetween(dueDate, completedDate);
+                }
                 }
 
                 let is2026 = false;
@@ -163,7 +202,7 @@
                     if (val) extras[h] = val;
                     }
                 });
-                rawData.push({ line, week, otd, date: dateStr, extras });
+                rawData.push({ line, week, otd, otdReported, date: dateStr, extras });
                 if (week > maxWeek) maxWeek = week;
                 }
             }
@@ -180,15 +219,16 @@
             const trendWeeklyTotals = {};
             let trendOtdSum = 0;
             let trendOtdCount = 0;
+            let trendOnTimeCount = 0;
             
             const lineOtdStats = {
-                1: { sum: 0, count: 0 },
-                2: { sum: 0, count: 0 },
-                3: { sum: 0, count: 0 },
-                4: { sum: 0, count: 0 },
-                5: { sum: 0, count: 0 },
-                6: { sum: 0, count: 0 },
-                7: { sum: 0, count: 0 },
+                1: { sum: 0, count: 0, onTime: 0 },
+                2: { sum: 0, count: 0, onTime: 0 },
+                3: { sum: 0, count: 0, onTime: 0 },
+                4: { sum: 0, count: 0, onTime: 0 },
+                5: { sum: 0, count: 0, onTime: 0 },
+                6: { sum: 0, count: 0, onTime: 0 },
+                7: { sum: 0, count: 0, onTime: 0 },
             };
 
             rawData.forEach(item => {
@@ -199,6 +239,7 @@
                 if (item.otd !== null) {
                     lineOtdStats[item.line].sum += item.otd;
                     lineOtdStats[item.line].count += 1;
+                    if (item.otd <= 0) lineOtdStats[item.line].onTime += 1;
                 }
 
                 if (item.line >= 1 && item.line <= 4) {
@@ -207,14 +248,15 @@
                     if (item.otd !== null) {
                         trendOtdSum += item.otd;
                         trendOtdCount++;
+                        if (item.otd <= 0) trendOnTimeCount++;
                     }
                 }
                 }
             });
 
-            // OTD = business days LATE (0 = on time, higher = later; early completions are
-            // flattened to 1 by the source data, they are NOT negative). So "most on-time"
-            // means the LOWEST average OTD, not the highest.
+            // OTD is now a true signed business-day figure: negative = finished early,
+            // 0 = on time, positive = days late (see businessDaysBetween above). So
+            // "most on-time" still means the LOWEST average OTD.
             let topLine = 1;
             let bestOtdAvg = Infinity;
             for (let i = 1; i <= 4; i++) {
@@ -255,12 +297,14 @@
             if (trendOtdCount > 0) {
                 totalOtdAvg = parseFloat((trendOtdSum / trendOtdCount).toFixed(1));
             }
+            const totalOtdOnTimePct = trendOtdCount > 0 ? Math.round((trendOnTimeCount / trendOtdCount) * 100) : null;
 
             const totalChart = {
                 total: trendTotalOverall,
                 avg: parseFloat(totalAvg),
                 pastAvg: 16.3, 
                 otdAvg: totalOtdAvg,
+                otdOnTimePct: totalOtdOnTimePct,
                 data: totalChartPoints
             };
 
@@ -299,6 +343,9 @@
                 if (lineOtdStats[i].count > 0) {
                 otdAvg = parseFloat((lineOtdStats[i].sum / lineOtdStats[i].count).toFixed(1));
                 }
+                const otdOnTimePct = lineOtdStats[i].count > 0
+                ? Math.round((lineOtdStats[i].onTime / lineOtdStats[i].count) * 100)
+                : null;
                 
                 formattedCharts.push({
                 line: i,
@@ -308,6 +355,7 @@
                 goal: weeklyGoals[i] || null,
                 color: lineColors[i], 
                 otdAvg: otdAvg, 
+                otdOnTimePct: otdOnTimePct,
                 data: chartPoints
                 });
             }
@@ -320,6 +368,7 @@
                 trailerRecords[key].push({
                     date: item.date,
                     otd: item.otd,
+                    'otd (reported)': item.otdReported,
                     ...item.extras
                 });
             });
@@ -347,6 +396,16 @@
                 heatmapData.push(row);
             }
 
+            const baseDrilldownHeaders = headers.filter((h, idx) => idx !== weekIdx && idx !== lineIdx);
+            const otdHeaderPos = baseDrilldownHeaders.indexOf('otd');
+            const drilldownHeaders = otdHeaderPos === -1
+                ? baseDrilldownHeaders
+                : [
+                    ...baseDrilldownHeaders.slice(0, otdHeaderPos + 1),
+                    'otd (reported)',
+                    ...baseDrilldownHeaders.slice(otdHeaderPos + 1),
+                  ];
+
             return {
                 totalOverall: trendTotalOverall,
                 topLine: { id: topLine, val: topLineVal },
@@ -356,7 +415,7 @@
                 heatmapWeeks: allWeekNums,
                 heatmapData,
                 trailerRecords,
-                drilldownHeaders: headers.filter((h, idx) => idx !== weekIdx && idx !== lineIdx),
+                drilldownHeaders,
             };
         }
 
@@ -373,10 +432,10 @@
             // Pretty-print header name
             const fmtHeader = h => h.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
-            // OTD badge colour. Source OTD field is business days LATE (0 = on time,
-            // higher = later). Early completions are flattened to 1 by the source data,
-            // so this is not a signed early/late number — it only ever counts lateness.
-            const otdColor = (v) => v === null ? '' : v === 0 ? '#16a34a' : v > 0 ? '#dc2626' : '#64748b';
+            // OTD is now a true signed business-day figure (Date Completed vs Due
+            // Date): negative = finished early, 0 = on time, positive = days late.
+            const otdColor = (v) => v === null ? '' : v > 0 ? '#dc2626' : '#16a34a';
+            const otdLabel = (v) => v === 0 ? 'On time' : v > 0 ? `${v}d late` : `${Math.abs(v)}d early`;
 
             return (
                 <div
@@ -421,15 +480,22 @@
                                             <td className="py-2.5 px-4 text-slate-400 font-mono text-xs">{i + 1}</td>
                                             {allKeys.map(k => {
                                                 const val = rec[k];
-                                                if (k === 'otd' || k === 'otd (days)') {
+                                                if (k === 'otd') {
                                                     return (
                                                         <td key={k} className="py-2.5 px-4 whitespace-nowrap">
                                                             {val !== null && val !== undefined && val !== ''
                                                                 ? <span className="font-semibold" style={{ color: otdColor(parseFloat(val)) }}>
-                                                                    {parseFloat(val) === 0 ? 'On time' : `${val}d late`}
+                                                                    {otdLabel(parseFloat(val))}
                                                                   </span>
                                                                 : <span className="text-slate-300">—</span>
                                                             }
+                                                        </td>
+                                                    );
+                                                }
+                                                if (k === 'otd (reported)') {
+                                                    return (
+                                                        <td key={k} className="py-2.5 px-4 whitespace-nowrap text-slate-400 text-xs">
+                                                            {val !== null && val !== undefined && val !== '' ? `legacy: ${val}` : <span className="text-slate-300">—</span>}
                                                         </td>
                                                     );
                                                 }
@@ -991,7 +1057,9 @@
                             <div>
                             <p className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Most On-Time Line</p>
                             <h2 className="text-3xl font-bold text-slate-900 mt-1">Line {displayData.topLine.id}</h2>
-                            <p className="text-sm text-slate-500 mt-1">{displayData.topLine.val} business days late (avg)</p>
+                            <p className="text-sm text-slate-500 mt-1">
+                                {displayData.topLine.val === 0 ? 'On time on average' : displayData.topLine.val > 0 ? `${displayData.topLine.val} business days late (avg)` : `${Math.abs(displayData.topLine.val)} business days early (avg)`}
+                            </p>
                             <p className="text-xs text-slate-400 mt-0.5">Lowest avg OTD among Lines 1–4</p>
                             </div>
                         </div>
@@ -1009,7 +1077,7 @@
                         </div>
 
                         <p className="text-xs text-slate-400 mt-4 print-hidden">
-                            <span className="font-semibold">OTD note:</span> the OTD field measures business days late (0 = on time, higher = later). Early completions are recorded as a flat "1" by the source system regardless of how early, so OTD cannot show a true early margin — treat "1" as "on time or early," not literally "1 day."
+                            <span className="font-semibold">OTD note:</span> OTD is computed as true business days between Due Date and Date Completed (negative = early, 0 = on time, positive = days late). This replaces the source system's own OTD column, which flattened every early completion to a flat "1" regardless of margin — that raw figure is still viewable per-trailer in drill-down as "legacy" for reference. Falls back to the reported field only for rows missing a Due Date.
                         </p>
 
                         <div className="print-chart-wrapper flex flex-col flex-1 mt-8 print:mt-4">
@@ -1024,6 +1092,11 @@
                             {displayData.totalChart.otdAvg !== null && (
                                 <div className="flex items-center gap-2 px-3 py-1 bg-sky-50 text-sky-700 rounded font-semibold text-sm border border-sky-100 print:bg-[#f0f9ff] print:text-[#0369a1] print:border-[#e0f2fe]">
                                     Avg OTD: {displayData.totalChart.otdAvg} days late
+                                </div>
+                            )}
+                            {displayData.totalChart.otdOnTimePct !== null && (
+                                <div className="flex items-center gap-2 px-3 py-1 bg-teal-50 text-teal-700 rounded font-semibold text-sm border border-teal-100 print:bg-[#f0fdfa] print:text-[#0f766e] print:border-[#ccfbf1]">
+                                    On-Time: {displayData.totalChart.otdOnTimePct}%
                                 </div>
                             )}
                             <div className="flex items-center gap-2 px-3 py-1 bg-red-50 text-red-700 rounded font-semibold text-sm border border-red-100 print:bg-[#fef2f2] print:text-[#b91c1c] print:border-[#fee2e2]">
@@ -1208,12 +1281,12 @@
                                 <table className="w-full text-sm border-collapse" style={{ minWidth: `${Math.max(300, weeks.length * (compact ? 44 : 52) + 80)}px` }}>
                                     <thead>
                                         <tr>
-                                            <th className="text-left text-slate-500 font-semibold py-2 pr-3 w-16">Line</th>
+                                            <th className="text-left text-slate-500 font-semibold py-2 pr-3 sticky left-0 bg-white z-10" style={{ width: 64 }}>Line</th>
+                                            <th className="text-center text-slate-500 font-semibold py-2 px-2 sticky bg-white z-10" style={{ width: 64, left: 64 }}>Avg</th>
+                                            <th className="text-center text-slate-500 font-semibold py-2 px-2 sticky bg-white z-10 border-r border-slate-200" style={{ width: 70, left: 128 }}>Avg/Day</th>
                                             {weeks.map(w => (
                                                 <th key={w} className="text-center text-slate-400 font-medium py-2 px-1" style={{ minWidth: compact ? 40 : 44 }}>W{w}</th>
                                             ))}
-                                            <th className="text-center text-slate-500 font-semibold py-2 px-2 w-16">Avg</th>
-                                            <th className="text-center text-slate-500 font-semibold py-2 px-2 w-16">Avg/Day</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -1221,7 +1294,17 @@
                                             const lineColor = ({ 1: '#0f172a', 2: '#ea580c', 3: '#2563eb', 4: '#16a34a', 5: '#9333ea', 6: '#78350f', 7: '#ca8a04' })[row.line];
                                             return (
                                                 <tr key={row.line}>
-                                                    <td className="py-1 pr-3 font-bold text-sm" style={{ color: lineColor }}>Line {row.line}</td>
+                                                    <td className="py-1 pr-3 font-bold text-sm sticky left-0 bg-white z-10" style={{ color: lineColor, width: 64 }}>Line {row.line}</td>
+                                                    <td className="py-1 px-2 text-center sticky bg-white z-10" style={{ width: 64, left: 64 }}>
+                                                        <div className="rounded w-12 h-8 mx-auto flex items-center justify-center font-bold text-xs bg-slate-100 text-slate-600">
+                                                            {row.lineAvg}
+                                                        </div>
+                                                    </td>
+                                                    <td className="py-1 px-2 text-center sticky bg-white z-10 border-r border-slate-200" style={{ width: 70, left: 128 }}>
+                                                        <div className="rounded w-12 h-8 mx-auto flex items-center justify-center font-bold text-xs bg-slate-50 text-slate-500">
+                                                            {row.avgDay}
+                                                        </div>
+                                                    </td>
                                                     {weeks.map(w => {
                                                         const val = row[`w${w}`];
                                                         if (val === null || val === undefined) {
@@ -1244,16 +1327,6 @@
                                                             </td>
                                                         );
                                                     })}
-                                                    <td className="py-1 px-2 text-center">
-                                                        <div className="rounded w-12 h-8 mx-auto flex items-center justify-center font-bold text-xs bg-slate-100 text-slate-600">
-                                                            {row.lineAvg}
-                                                        </div>
-                                                    </td>
-                                                    <td className="py-1 px-2 text-center">
-                                                        <div className="rounded w-12 h-8 mx-auto flex items-center justify-center font-bold text-xs bg-slate-50 text-slate-500">
-                                                            {row.avgDay}
-                                                        </div>
-                                                    </td>
                                                 </tr>
                                             );
                                         })}
@@ -1308,6 +1381,11 @@
                                 {chart.otdAvg !== null && (
                                     <div className="flex items-center gap-2 px-3 py-1 bg-sky-50 text-sky-700 rounded font-semibold text-sm border border-sky-100 print:bg-[#f0f9ff] print:text-[#0369a1] print:border-[#e0f2fe]">
                                     Avg OTD: {chart.otdAvg} days late
+                                    </div>
+                                )}
+                                {chart.otdOnTimePct !== null && (
+                                    <div className="flex items-center gap-2 px-3 py-1 bg-teal-50 text-teal-700 rounded font-semibold text-sm border border-teal-100 print:bg-[#f0fdfa] print:text-[#0f766e] print:border-[#ccfbf1]">
+                                    On-Time: {chart.otdOnTimePct}%
                                     </div>
                                 )}
                                 <div className="flex items-center gap-2 px-3 py-1 bg-red-50 text-red-700 rounded font-semibold text-sm border border-red-100 print:bg-[#fef2f2] print:text-[#b91c1c] print:border-[#fee2e2]">
