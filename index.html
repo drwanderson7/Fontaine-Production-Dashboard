@@ -89,6 +89,11 @@
         .fx-navbtn.primary { background: var(--blue); border-color: var(--blue); }
         .fx-navbtn.primary:hover { background: #1D4ED8; }
         .fx-navbtn.on { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.55); }
+        .fx-seg { display: inline-flex; border: 1px solid rgba(255,255,255,0.30); border-radius: 6px; overflow: hidden; }
+        .fx-seg button { padding: 7px 12px; background: transparent; color: #fff; border: 0; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; }
+        .fx-seg button + button { border-left: 1px solid rgba(255,255,255,0.30); }
+        .fx-seg button:hover { background: rgba(255,255,255,0.12); }
+        .fx-seg button.on { background: var(--blue); }
         .fx-navbtn input[type=checkbox] { accent-color: var(--blue); width: 15px; height: 15px; margin: 0; cursor: pointer; }
 
         .fx-toast {
@@ -477,11 +482,6 @@
                 }
             }
 
-            let trendTotalOverall = 0;
-            const trendWeeklyTotals = {};
-            let trendOtdSum = 0;
-            let trendOtdCount = 0;
-            let trendOnTimeCount = 0;
             
             const lineOtdStats = {
                 1: { sum: 0, count: 0, onTime: 0 },
@@ -504,70 +504,62 @@
                     if (item.otd <= 0) lineOtdStats[item.line].onTime += 1;
                 }
 
-                if (item.line >= 1 && item.line <= 4) {
-                    trendTotalOverall++;
-                    trendWeeklyTotals[item.week] = (trendWeeklyTotals[item.week] || 0) + 1;
+                }
+            });
+
+            // Summaries are built for every line (1-7) and for Lines 1-4 only, so the
+            // dashboard can switch between them with the nav-bar toggle.
+            // OTD is a true signed business-day figure: negative = early, 0 = on time,
+            // positive = late, so "most on-time" means the LOWEST average OTD.
+            const summarize = (maxLine, pastAvg) => {
+                let total = 0, otdSum = 0, otdCount = 0, onTimeCount = 0;
+                const weekly = {};
+                rawData.forEach(item => {
+                    if (item.line < 1 || item.line > maxLine) return;
+                    if (linesData[item.line].weeks[item.week] === undefined) return;
+                    total++;
+                    weekly[item.week] = (weekly[item.week] || 0) + 1;
                     if (item.otd !== null) {
-                        trendOtdSum += item.otd;
-                        trendOtdCount++;
-                        if (item.otd <= 0) trendOnTimeCount++;
+                        otdSum += item.otd;
+                        otdCount++;
+                        if (item.otd <= 0) onTimeCount++;
+                    }
+                });
+
+                let topLine = 1, bestOtdAvg = Infinity;
+                for (let i = 1; i <= maxLine; i++) {
+                    if (lineOtdStats[i].count > 0) {
+                        const avg = lineOtdStats[i].sum / lineOtdStats[i].count;
+                        if (avg < bestOtdAvg) { bestOtdAvg = avg; topLine = i; }
                     }
                 }
-                }
-            });
+                if (bestOtdAvg === Infinity) bestOtdAvg = 0;
 
-            // OTD is now a true signed business-day figure: negative = finished early,
-            // 0 = on time, positive = days late (see businessDaysBetween above). So
-            // "most on-time" still means the LOWEST average OTD.
-            let topLine = 1;
-            let bestOtdAvg = Infinity;
-            for (let i = 1; i <= 4; i++) {
-                if (lineOtdStats[i].count > 0) {
-                const avg = lineOtdStats[i].sum / lineOtdStats[i].count;
-                if (avg < bestOtdAvg) {
-                    bestOtdAvg = avg;
-                    topLine = i;
-                }
-                }
-            }
-            if (bestOtdAvg === Infinity) bestOtdAvg = 0; 
-            const topLineVal = parseFloat(bestOtdAvg.toFixed(2));
-
-            let highWeek = 2;
-            let highWeekVal = -1;
-            Object.keys(trendWeeklyTotals).forEach(w => {
-                if (trendWeeklyTotals[w] > highWeekVal) {
-                highWeekVal = trendWeeklyTotals[w];
-                highWeek = parseInt(w, 10);
-                }
-            });
-
-            const totalChartPoints = [];
-            const weeksArrayTotal = Object.keys(trendWeeklyTotals).map(Number).sort((a, b) => a - b);
-            let totalSum = 0;
-            weeksArrayTotal.forEach(w => {
-                totalChartPoints.push({
-                weekNum: w,
-                weekName: `Week ${w}`,
-                production: trendWeeklyTotals[w]
+                let highWeek = 2, highWeekVal = -1;
+                Object.keys(weekly).forEach(w => {
+                    if (weekly[w] > highWeekVal) { highWeekVal = weekly[w]; highWeek = parseInt(w, 10); }
                 });
-                totalSum += trendWeeklyTotals[w];
-            });
-            const totalAvg = weeksArrayTotal.length > 0 ? (totalSum / weeksArrayTotal.length).toFixed(1) : 0;
-            
-            let totalOtdAvg = null;
-            if (trendOtdCount > 0) {
-                totalOtdAvg = parseFloat((trendOtdSum / trendOtdCount).toFixed(1));
-            }
-            const totalOtdOnTimePct = trendOtdCount > 0 ? Math.round((trendOnTimeCount / trendOtdCount) * 100) : null;
 
-            const totalChart = {
-                total: trendTotalOverall,
-                avg: parseFloat(totalAvg),
-                pastAvg: TOTAL_PAST_AVG,
-                otdAvg: totalOtdAvg,
-                otdOnTimePct: totalOtdOnTimePct,
-                data: totalChartPoints
+                const weeks = Object.keys(weekly).map(Number).sort((a, b) => a - b);
+                const points = weeks.map(w => ({ weekNum: w, weekName: `Week ${w}`, production: weekly[w] }));
+                const sum = points.reduce((s, d) => s + d.production, 0);
+                return {
+                    totalOverall: total,
+                    topLine: { id: topLine, val: parseFloat(bestOtdAvg.toFixed(2)) },
+                    highWeek: { id: highWeek, val: highWeekVal },
+                    totalChart: {
+                        total,
+                        avg: parseFloat(weeks.length > 0 ? (sum / weeks.length).toFixed(1) : 0),
+                        pastAvg,
+                        otdAvg: otdCount > 0 ? parseFloat((otdSum / otdCount).toFixed(1)) : null,
+                        otdOnTimePct: otdCount > 0 ? Math.round((onTimeCount / otdCount) * 100) : null,
+                        data: points
+                    }
+                };
+            };
+            const scopes = {
+                all: summarize(7, null),   // no 2025 baseline exists for Lines 5-7
+                l14: summarize(4, TOTAL_PAST_AVG),
             };
 
             const formattedCharts = [];
@@ -654,10 +646,7 @@
                   ];
 
             return {
-                totalOverall: trendTotalOverall,
-                topLine: { id: topLine, val: topLineVal },
-                highWeek: { id: highWeek, val: highWeekVal },
-                totalChart,
+                scopes,
                 charts: formattedCharts,
                 heatmapWeeks: allWeekNums,
                 heatmapData,
@@ -731,7 +720,7 @@
         function DrilldownModal({ data, onClose }) {
             if (!data) return null;
             const { line, week, records, headers } = data;
-            const title = typeof line === 'number' ? `Line ${line}` : 'Lines 1–4';
+            const title = typeof line === 'number' ? `Line ${line}` : line;
 
             // Determine display columns — use drilldownHeaders if provided, else infer from records
             const allKeys = headers && headers.length > 0
@@ -831,7 +820,7 @@
                     <div className="fx-card">
                         <h3>What's in the report</h3>
                         <ul>
-                            <li><strong>Executive Summary</strong> — total completions for Lines 1–4, the most on-time line, the highest-output week, and a weekly production chart with the 2026 and 2025 averages.</li>
+                            <li><strong>Executive Summary</strong> — total completions, the most on-time line, the highest-output week, and a weekly production chart with the 2026 average (and the 2025 average when Lines 1–4 are selected). It covers all Lines 1–7 unless you switch the toggle to Lines 1–4.</li>
                             <li><strong>Year-over-Year</strong> — average trailers per week for Lines 1–4 across 2023–2026, with the % change from 2025.</li>
                             <li><strong>Weekly Output Heatmap</strong> — trailers per line per week, colored against each line's own average. <em>Avg/Day</em> is the weekly average divided by 5 (an approximation, not a measured figure).</li>
                             <li><strong>Line reports (Lines 1–7)</strong> — one chart per line with its 2026 average, the 2025 average (Lines 1–4), the weekly goal (every line except Line 5), average OTD and the % of trailers on time.</li>
@@ -841,6 +830,7 @@
                     <div className="fx-card">
                         <h3>Key features</h3>
                         <ul>
+                            <li><strong>All Lines / Lines 1–4 toggle</strong> — in the top bar. <em>All Lines</em> (the default) totals Lines 1–7. <em>Lines 1–4</em> limits the summary tiles, total chart, heatmap and line reports to Lines 1–4. The 2025 comparison only exists for Lines 1–4, so it appears only in that view. Printing follows whichever view is selected.</li>
                             <li><strong>Drill-down</strong> — click any bar on any chart to list every trailer completed that week, with its OTD and the other columns from your export.</li>
                             <li><strong>Exclude Most Recent Week</strong> — removes the newest week from the charts, averages, KPI tiles, heatmap and drill-downs. OTD figures still include every trailer in the file. Printed pages note when a week was excluded.</li>
                             <li><strong>Print</strong> — opens the print dialog in a new window, landscape, one section per page, each with the Fontaine header. The printed heatmap shows the last {PRINT_HEATMAP_WEEKS} weeks; the screen shows all of them.</li>
@@ -855,7 +845,7 @@
                             <li>OTD is the number of <strong>business days (Mon–Fri)</strong> between <code>Due Date</code> and <code>Date Completed</code>.</li>
                             <li><strong>Negative = early, 0 = on time, positive = late.</strong> “Avg OTD” on each chart is the average of these values.</li>
                             <li><strong>On-Time %</strong> is the share of trailers with an OTD of 0 or less.</li>
-                            <li><strong>Most On-Time Line</strong> is the line (1–4) with the lowest average OTD.</li>
+                            <li><strong>Most On-Time Line</strong> is the line with the lowest average OTD among the lines currently shown.</li>
                             <li>The OTD column in the Monday.com export records every early completion as “1”, so it can't tell a day early from a month early. It is only used for rows with no Due Date, and appears in the drill-down as “legacy”.</li>
                         </ul>
                     </div>
@@ -915,6 +905,7 @@
 
             const [dashboardData, setDashboardData] = useState(initialData);
             const [excludeLastWeek, setExcludeLastWeek] = useState(false);
+            const [lineScope, setLineScope] = useState('all'); // 'all' = Lines 1–7, 'l14' = Lines 1–4 only
             const [drilldown, setDrilldown] = useState(null);
             const [error, setError] = useState(null);
             const [isDragging, setIsDragging] = useState(false);
@@ -922,24 +913,37 @@
             const [isPreparingPrint, setIsPreparingPrint] = useState(false);
             const [view, setView] = useState('dashboard'); // 'dashboard' | 'help'
 
+            // Apply the line-scope toggle: summary figures, charts and heatmap rows follow it.
+            const scopeMaxLine = lineScope === 'l14' ? 4 : 7;
+            const scopeLabel = lineScope === 'l14' ? 'Lines 1–4' : 'All Lines';
+            const scopedData = useMemo(() => {
+                if (!dashboardData || !dashboardData.scopes) return dashboardData; // older saved file: unchanged
+                return {
+                    ...dashboardData,
+                    ...dashboardData.scopes[lineScope],
+                    charts: dashboardData.charts.filter(c => c.line <= scopeMaxLine),
+                    heatmapData: dashboardData.heatmapData.filter(r => r.line <= scopeMaxLine),
+                };
+            }, [dashboardData, lineScope, scopeMaxLine]);
+
             // Derive display data — optionally strip the most recent week
             const displayData = useMemo(() => {
-                if (!dashboardData || !excludeLastWeek) return dashboardData;
+                if (!scopedData || !excludeLastWeek) return scopedData;
 
                 // Find the global max week across all charts
-                const allWeeks = dashboardData.totalChart.data.map(d => d.weekNum);
+                const allWeeks = scopedData.totalChart.data.map(d => d.weekNum);
                 const maxWeekNum = allWeeks.length > 0 ? Math.max(...allWeeks) : 0;
-                if (maxWeekNum === 0) return dashboardData;
+                if (maxWeekNum === 0) return scopedData;
 
                 // Filter total chart
-                const filteredTotalData = dashboardData.totalChart.data.filter(d => d.weekNum !== maxWeekNum);
+                const filteredTotalData = scopedData.totalChart.data.filter(d => d.weekNum !== maxWeekNum);
                 const filteredTotalSum = filteredTotalData.reduce((s, d) => s + d.production, 0);
                 const filteredTotalAvg = filteredTotalData.length > 0
                     ? parseFloat((filteredTotalSum / filteredTotalData.length).toFixed(1))
                     : 0;
 
                 // Filter individual line charts
-                const filteredCharts = dashboardData.charts.map(chart => {
+                const filteredCharts = scopedData.charts.map(chart => {
                     const filteredData = chart.data.filter(d => d.weekNum !== maxWeekNum);
                     const filteredSum = filteredData.reduce((s, d) => s + d.production, 0);
                     const filteredAvg = filteredData.length > 0
@@ -952,7 +956,7 @@
                 const filteredTotal = filteredTotalData.reduce((s, d) => s + d.production, 0);
 
                 // Recalculate highWeek from filtered total data
-                let highWeekId = dashboardData.highWeek.id;
+                let highWeekId = scopedData.highWeek.id;
                 let highWeekVal = -1;
                 filteredTotalData.forEach(d => {
                     if (d.production > highWeekVal) {
@@ -962,26 +966,26 @@
                 });
 
                 // Rebuild heatmap from filtered charts (Avg and Avg/Day both follow the filtered average)
-                const filteredHeatmap = dashboardData.heatmapData.map((row, idx) => {
+                const filteredHeatmap = scopedData.heatmapData.map((row, idx) => {
                     const filteredLineAvg = filteredCharts[idx] ? filteredCharts[idx].avg : row.lineAvg;
                     return { ...row, lineAvg: filteredLineAvg, avgDay: parseFloat((filteredLineAvg / WORK_DAYS_PER_WEEK).toFixed(2)) };
                 });
                 // Remove max week column from heatmap
-                const filteredHeatmapWeeks = (dashboardData.heatmapWeeks || []).filter(w => w !== maxWeekNum);
+                const filteredHeatmapWeeks = (scopedData.heatmapWeeks || []).filter(w => w !== maxWeekNum);
 
                 // Filter trailerRecords to exclude max week
                 const filteredTrailerRecords = {};
-                Object.entries(dashboardData.trailerRecords || {}).forEach(([key, val]) => {
+                Object.entries(scopedData.trailerRecords || {}).forEach(([key, val]) => {
                     const weekPart = parseInt(key.split('_')[1], 10);
                     if (weekPart !== maxWeekNum) filteredTrailerRecords[key] = val;
                 });
 
                 return {
-                    ...dashboardData,
+                    ...scopedData,
                     totalOverall: filteredTotal,
-                    highWeek: { id: highWeekId, val: highWeekVal >= 0 ? highWeekVal : dashboardData.highWeek.val },
+                    highWeek: { id: highWeekId, val: highWeekVal >= 0 ? highWeekVal : scopedData.highWeek.val },
                     totalChart: {
-                        ...dashboardData.totalChart,
+                        ...scopedData.totalChart,
                         total: filteredTotal,
                         avg: filteredTotalAvg,
                         data: filteredTotalData,
@@ -991,7 +995,7 @@
                     heatmapWeeks: filteredHeatmapWeeks,
                     trailerRecords: filteredTrailerRecords,
                 };
-            }, [dashboardData, excludeLastWeek]);
+            }, [scopedData, excludeLastWeek]);
 
             const handleBarClick = (line, weekNum) => {
                 const key = `${line}_${weekNum}`;
@@ -1223,6 +1227,10 @@
                         <div className="fx-nav-actions">
                             {dashboardData && view === 'dashboard' && (
                                 <>
+                                    <div className="fx-seg" role="group" aria-label="Lines shown">
+                                        <button className={lineScope === 'all' ? 'on' : ''} onClick={() => setLineScope('all')}>All Lines</button>
+                                        <button className={lineScope === 'l14' ? 'on' : ''} onClick={() => setLineScope('l14')}>Lines 1–4</button>
+                                    </div>
                                     <label className={`fx-navbtn ${excludeLastWeek ? 'on' : ''}`}>
                                         <input type="checkbox" checked={excludeLastWeek} onChange={e => setExcludeLastWeek(e.target.checked)} />
                                         Exclude Most Recent Week
@@ -1317,6 +1325,7 @@
             const lastWeekPoint = displayData.totalChart.data[displayData.totalChart.data.length - 1];
             const printMeta = [
                 lastWeekPoint ? `Data through Week ${lastWeekPoint.weekNum}${excludeLastWeek ? ' (most recent week excluded)' : ''}` : 'No data',
+                `Showing ${scopeLabel}`,
                 `Printed ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`,
             ];
 
@@ -1447,7 +1456,7 @@
                                     <TrendingUp />
                                 </div>
                                 <div>
-                                    <p className="fx-kpi-label">Total Completions (Lines 1-4)</p>
+                                    <p className="fx-kpi-label">Total Completions ({scopeLabel})</p>
                                     <h2 className="fx-kpi-value" style={{ color: FX.blue }}>{displayData.totalOverall}</h2>
                                 </div>
                             </div>
@@ -1460,7 +1469,7 @@
                                     <p className="fx-kpi-label">Most On-Time Line</p>
                                     <h2 className="fx-kpi-value" style={{ color: topLineColor }}>Line {displayData.topLine.id}</h2>
                                     <p className="fx-kpi-sub">{topLineSub}</p>
-                                    <p className="fx-kpi-sub2">Lowest avg OTD among Lines 1–4</p>
+                                    <p className="fx-kpi-sub2">Lowest avg OTD among {lineScope === 'l14' ? 'Lines 1–4' : 'Lines 1–7'}</p>
                                 </div>
                             </div>
 
@@ -1484,7 +1493,7 @@
                         <div className="print-chart-wrapper flex flex-col flex-1 mt-8 print:mt-4">
                         <div className="flex justify-between items-start gap-4 mb-4 flex-wrap">
                             <div>
-                            <h3 className="fx-h3">Total Production Report (Lines 1-4)</h3>
+                            <h3 className="fx-h3">Total Production Report ({scopeLabel})</h3>
                             <p className="fx-sub">
                                 2026 Calendar Year Total Produced: <strong>{displayData.totalChart.total}</strong>
                             </p>
@@ -1493,18 +1502,18 @@
                                 <OtdChip avg={displayData.totalChart.otdAvg} />
                                 <OnTimeChip pct={displayData.totalChart.otdOnTimePct} />
                                 <LineChip color={FX.nav} dash="dashed" label={`'26 Total Avg: ${displayData.totalChart.avg} / wk`} />
-                                <LineChip color={FX.muted} dash="dotted" label={`'25 Total Avg: ${displayData.totalChart.pastAvg} / wk`} />
+                                {displayData.totalChart.pastAvg != null && <LineChip color={FX.muted} dash="dotted" label={`'25 Total Avg: ${displayData.totalChart.pastAvg} / wk`} />}
                             </div>
                         </div>
                         <div className="print-chart-container total-chart w-full h-[320px]">
                             <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={displayData.totalChart.data} margin={{ top: 20, right: 10, left: -20, bottom: 0 }} style={{ cursor: 'pointer' }} onClick={(e) => { if (e && e.activePayload && e.activePayload[0]) { const pt = e.activePayload[0].payload; const combined = [1,2,3,4].flatMap(l => (displayData.trailerRecords || {})[`${l}_${pt.weekNum}`] || []); setDrilldown({ line: 'All (1-4)', week: pt.weekNum, records: combined, headers: displayData.drilldownHeaders || [] }); } }}>
+                            <BarChart data={displayData.totalChart.data} margin={{ top: 20, right: 10, left: -20, bottom: 0 }} style={{ cursor: 'pointer' }} onClick={(e) => { if (e && e.activePayload && e.activePayload[0]) { const pt = e.activePayload[0].payload; const combined = Array.from({ length: scopeMaxLine }, (_, k) => k + 1).flatMap(l => (displayData.trailerRecords || {})[`${l}_${pt.weekNum}`] || []); setDrilldown({ line: scopeLabel, week: pt.weekNum, records: combined, headers: displayData.drilldownHeaders || [] }); } }}>
                                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={FX.border} />
                                 <XAxis dataKey="weekName" axisLine={false} tickLine={false} tick={axisTick} dy={10} />
                                 <YAxis axisLine={false} tickLine={false} tick={axisTick} label={{ value: 'Trailers Produced', angle: -90, position: 'insideLeft', offset: 25, fill: FX.muted, fontSize: 13 }} />
                                 <Tooltip content={<CustomTooltip />} cursor={{ fill: FX.surface2 }} />
                                 {refLine('avg', displayData.totalChart.avg, FX.nav, '6 4')}
-                                {refLine('past', displayData.totalChart.pastAvg, FX.muted, '2 3')}
+                                {displayData.totalChart.pastAvg != null && refLine('past', displayData.totalChart.pastAvg, FX.muted, '2 3')}
                                 <Bar dataKey="production" fill={FX.blue} radius={[3, 3, 0, 0]} maxBarSize={60} isAnimationActive={!isPreparingPrint}>
                                 <LabelList dataKey="production" position="top" formatter={formatZeroLabel} style={{ fill: FX.text, fontSize: 13, fontWeight: 600 }} />
                                 </Bar>
@@ -1518,7 +1527,7 @@
                     <div className="print-page fx-card mb-8 print:mb-0">
                         <PrintHeader meta={printMeta} />
                         <h3 className="fx-h3">Weekly Avg by Line — 2023–2026</h3>
-                        <p className="fx-sub">Average trailers completed per week for each build line (Lines 1–4)</p>
+                        <p className="fx-sub">Average trailers completed per week for each build line. Only Lines 1–4 have 2023–2025 history, so Lines 5–7 are not shown here.</p>
 
                         <div className="w-full h-[260px] mt-4">
                             <ResponsiveContainer width="100%" height="100%">
