@@ -283,6 +283,9 @@
         // Avg/Day on the heatmap = weekly average / this number (approximation, not measured).
         const WORK_DAYS_PER_WEEK = 5;
 
+        // Browser storage key for the remembered last upload.
+        const SAVE_KEY = 'fontaine-production-dashboard-last-upload';
+
         // Number of most recent weeks shown in the printed heatmap (screen always shows all weeks).
         const PRINT_HEATMAP_WEEKS = 12;
 
@@ -835,7 +838,8 @@
                             <li><strong>Exclude Most Recent Week</strong> — removes the newest week from the charts, averages, KPI tiles, heatmap and drill-downs. OTD figures still include every trailer in the file. Printed pages note when a week was excluded.</li>
                             <li><strong>Print</strong> — opens the print dialog in a new window, landscape, one section per page, each with the Fontaine header. The printed heatmap shows the last {PRINT_HEATMAP_WEEKS} weeks; the screen shows all of them.</li>
                             <li><strong>Save &amp; Share App</strong> — downloads a copy of the dashboard with the current data built in. Anyone can open it by double-clicking; it needs an internet connection to load the chart libraries.</li>
-                            <li><strong>New File</strong> — clears the data so you can load a fresh export.</li>
+                            <li><strong>Remembers your last file</strong> — the dashboard keeps your most recent upload in this browser, so it is still there next time you open it (on this computer and this web address only). Nothing is sent anywhere.</li>
+                            <li><strong>New File</strong> — clears the data (and the remembered upload) so you can load a fresh export.</li>
                         </ul>
                     </div>
 
@@ -852,6 +856,10 @@
 
                     <div className="fx-card">
                         <h3>Frequently asked questions</h3>
+                        <details>
+                            <summary>The dashboard opened with old data. How do I update it?</summary>
+                            <p>It remembers your last upload in this browser. Click <strong>New File</strong> and load the new export. If you open the dashboard on a different computer, browser or web address, it starts empty because the saved copy stays on the machine that uploaded it. Clearing your browser's site data also removes it.</p>
+                        </details>
                         <details>
                             <summary>It says it “could not find required headers”.</summary>
                             <p>The first 20 rows of the file must include a header row containing both <code>Date Completed</code> and <code>Build Line</code>. Re-export the Completions view and try again.</p>
@@ -900,10 +908,29 @@
                         return null;
                     }
                 }
+                // No data baked into the file: fall back to the last file uploaded in this browser
+                try {
+                    const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+                    if (saved && saved.data && saved.data.charts) return saved;
+                } catch (e) { /* storage blocked or unreadable: start empty */ }
                 return null;
             }, []);
 
-            const [dashboardData, setDashboardData] = useState(initialData);
+            // initialData is either baked-in data (plain object) or a saved upload {data, name, savedAt}
+            const initialIsSaved = !!(initialData && initialData.data && initialData.savedAt);
+            const [savedInfo, setSavedInfo] = useState(initialIsSaved ? { name: initialData.name, savedAt: initialData.savedAt } : null);
+            const [dashboardData, setDashboardData] = useState(initialIsSaved ? initialData.data : initialData);
+
+            const persistUpload = (result, name) => {
+                const info = { name: name || 'last upload', savedAt: Date.now() };
+                setSavedInfo(null); // fresh upload, nothing to announce
+                try { localStorage.setItem(SAVE_KEY, JSON.stringify({ ...info, data: result })); }
+                catch (e) { console.warn('Could not remember this upload in the browser', e); }
+            };
+            const forgetUpload = () => {
+                setSavedInfo(null);
+                try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+            };
             const [excludeLastWeek, setExcludeLastWeek] = useState(false);
             const [selectedLines, setSelectedLines] = useState([1, 2, 3, 4, 5, 6, 7]);
             const [linesOpen, setLinesOpen] = useState(false);
@@ -1158,6 +1185,7 @@
                                 const csvText = XLSX.utils.sheet_to_csv(sheet);
                                 const result = processData(csvText);
                                 setDashboardData(result);
+                                persistUpload(result, file.name);
                                 setError(null);
                             } catch (err) {
                                 console.error("SheetJS error:", err);
@@ -1189,6 +1217,7 @@
 
                             const result = processData(text);
                             setDashboardData(result);
+                            persistUpload(result, file.name);
                             setError(null);
                         }
                     } catch (err) {
@@ -1272,6 +1301,7 @@
                                         onClick={() => {
                                             document.getElementById('preloaded-data').textContent = 'null';
                                             setDashboardData(null);
+                                            forgetUpload();
                                         }}
                                     >
                                         <FileSpreadsheet /> New File
@@ -1511,6 +1541,11 @@
                             </div>
                         </div>
 
+                        {savedInfo && (
+                            <p className="fx-note print-hidden">
+                                Showing your last upload: <strong>{savedInfo.name}</strong> ({new Date(savedInfo.savedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}). Click <strong>New File</strong> to load a newer export.
+                            </p>
+                        )}
                         <p className="fx-note print-hidden">
                             <strong>OTD</strong> = business days between Due Date and Date Completed. Negative is early, 0 is on time, positive is late.{' '}
                             <button className="fx-link" onClick={() => setView('help')}>More in Help</button>
