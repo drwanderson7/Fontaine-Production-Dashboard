@@ -89,11 +89,15 @@
         .fx-navbtn.primary { background: var(--blue); border-color: var(--blue); }
         .fx-navbtn.primary:hover { background: #1D4ED8; }
         .fx-navbtn.on { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.55); }
-        .fx-seg { display: inline-flex; border: 1px solid rgba(255,255,255,0.30); border-radius: 6px; overflow: hidden; }
-        .fx-seg button { padding: 7px 12px; background: transparent; color: #fff; border: 0; font: 600 13px 'Segoe UI', system-ui, sans-serif; cursor: pointer; }
-        .fx-seg button + button { border-left: 1px solid rgba(255,255,255,0.30); }
-        .fx-seg button:hover { background: rgba(255,255,255,0.12); }
-        .fx-seg button.on { background: var(--blue); }
+        .fx-lines { position: relative; }
+        .fx-lines-panel { position: absolute; top: 100%; left: 0; margin-top: 6px; z-index: 60; min-width: 190px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 8px; }
+        .fx-lines-presets { display: flex; gap: 6px; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+        .fx-lines-presets button { flex: 1; padding: 5px 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); border-radius: 6px; font: 600 12px 'Segoe UI', system-ui, sans-serif; cursor: pointer; }
+        .fx-lines-presets button:hover { border-color: var(--blue); color: var(--blue); }
+        .fx-lines-panel label { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 4px; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .fx-lines-panel label:hover { background: var(--surface2); }
+        .fx-lines-panel input { accent-color: var(--blue); width: 15px; height: 15px; margin: 0; }
+        .fx-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; border: 1px solid rgba(0,0,0,.15); }
         .fx-navbtn input[type=checkbox] { accent-color: var(--blue); width: 15px; height: 15px; margin: 0; cursor: pointer; }
 
         .fx-toast {
@@ -250,7 +254,7 @@
     <div id="root"></div>
 
     <script type="text/babel">
-        const { useState, useMemo } = React;
+        const { useState, useMemo, useRef, useEffect } = React;
         const { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, LabelList, Legend, Cell } = Recharts;
 
         // =====================================================================
@@ -315,6 +319,57 @@
         const Question = ({ className }) => <i className={`ph ph-question ${className}`}></i>;
         const ArrowLeft = ({ className }) => <i className={`ph ph-arrow-left ${className}`}></i>;
 
+
+        // ---------------------------------------------------------------------
+        // Totals for whichever lines are currently selected (drives the line filter)
+        // ---------------------------------------------------------------------
+        function summarizeLines(data, lines) {
+            const sel = data.charts.filter(c => lines.includes(c.line));
+            const weekly = {};
+            sel.forEach(c => c.data.forEach(d => { weekly[d.weekNum] = (weekly[d.weekNum] || 0) + d.production; }));
+            const weeks = Object.keys(weekly).map(Number).filter(w => weekly[w] > 0).sort((a, b) => a - b);
+            const points = weeks.map(w => ({ weekNum: w, weekName: `Week ${w}`, production: weekly[w] }));
+            const total = points.reduce((s, d) => s + d.production, 0);
+
+            let otdSum = 0, otdCount = 0, onTime = 0;
+            let topLine = lines[0] || 1, best = Infinity;
+            lines.forEach(l => {
+                const st = data.lineStats[l];
+                if (!st) return;
+                otdSum += st.sum; otdCount += st.count; onTime += st.onTime;
+                if (st.count > 0 && st.sum / st.count < best) { best = st.sum / st.count; topLine = l; }
+            });
+            if (best === Infinity) best = 0;
+
+            let highWeek = points.length ? points[0].weekNum : 2, highVal = -1;
+            points.forEach(d => { if (d.production > highVal) { highVal = d.production; highWeek = d.weekNum; } });
+
+            // 2025 comparison only exists when every selected line has history (Lines 1-4)
+            const hasPast = lines.length > 0 && lines.every(l => HISTORICAL_AVGS[l]);
+            const pastAvg = hasPast ? parseFloat(lines.reduce((s, l) => s + HISTORICAL_AVGS[l][2025], 0).toFixed(1)) : null;
+
+            return {
+                totalOverall: total,
+                topLine: { id: topLine, val: parseFloat(best.toFixed(2)) },
+                highWeek: { id: highWeek, val: Math.max(highVal, 0) },
+                totalChart: {
+                    total,
+                    avg: points.length ? parseFloat((total / points.length).toFixed(1)) : 0,
+                    pastAvg,
+                    otdAvg: otdCount > 0 ? parseFloat((otdSum / otdCount).toFixed(1)) : null,
+                    otdOnTimePct: otdCount > 0 ? Math.round((onTime / otdCount) * 100) : null,
+                    data: points,
+                },
+            };
+        }
+
+        function describeLines(lines) {
+            if (lines.length === 7) return 'All Lines';
+            if (lines.length === 4 && [1, 2, 3, 4].every(l => lines.includes(l))) return 'Lines 1–4';
+            const missing = [1, 2, 3, 4, 5, 6, 7].filter(l => !lines.includes(l));
+            if (missing.length <= 2) return `All Lines except ${missing.join(' and ')}`.replace('Lines except', 'Lines except Line' + (missing.length > 1 ? 's' : '')).replace('Line' + (missing.length > 1 ? 's' : '') + ' ', 'Line' + (missing.length > 1 ? 's ' : ' '));
+            return `Line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}`;
+        }
         // Robust CSV Parser
         function parseCSV(str) {
             const result = [];
@@ -507,61 +562,6 @@
                 }
             });
 
-            // Summaries are built for every line (1-7) and for Lines 1-4 only, so the
-            // dashboard can switch between them with the nav-bar toggle.
-            // OTD is a true signed business-day figure: negative = early, 0 = on time,
-            // positive = late, so "most on-time" means the LOWEST average OTD.
-            const summarize = (maxLine, pastAvg) => {
-                let total = 0, otdSum = 0, otdCount = 0, onTimeCount = 0;
-                const weekly = {};
-                rawData.forEach(item => {
-                    if (item.line < 1 || item.line > maxLine) return;
-                    if (linesData[item.line].weeks[item.week] === undefined) return;
-                    total++;
-                    weekly[item.week] = (weekly[item.week] || 0) + 1;
-                    if (item.otd !== null) {
-                        otdSum += item.otd;
-                        otdCount++;
-                        if (item.otd <= 0) onTimeCount++;
-                    }
-                });
-
-                let topLine = 1, bestOtdAvg = Infinity;
-                for (let i = 1; i <= maxLine; i++) {
-                    if (lineOtdStats[i].count > 0) {
-                        const avg = lineOtdStats[i].sum / lineOtdStats[i].count;
-                        if (avg < bestOtdAvg) { bestOtdAvg = avg; topLine = i; }
-                    }
-                }
-                if (bestOtdAvg === Infinity) bestOtdAvg = 0;
-
-                let highWeek = 2, highWeekVal = -1;
-                Object.keys(weekly).forEach(w => {
-                    if (weekly[w] > highWeekVal) { highWeekVal = weekly[w]; highWeek = parseInt(w, 10); }
-                });
-
-                const weeks = Object.keys(weekly).map(Number).sort((a, b) => a - b);
-                const points = weeks.map(w => ({ weekNum: w, weekName: `Week ${w}`, production: weekly[w] }));
-                const sum = points.reduce((s, d) => s + d.production, 0);
-                return {
-                    totalOverall: total,
-                    topLine: { id: topLine, val: parseFloat(bestOtdAvg.toFixed(2)) },
-                    highWeek: { id: highWeek, val: highWeekVal },
-                    totalChart: {
-                        total,
-                        avg: parseFloat(weeks.length > 0 ? (sum / weeks.length).toFixed(1) : 0),
-                        pastAvg,
-                        otdAvg: otdCount > 0 ? parseFloat((otdSum / otdCount).toFixed(1)) : null,
-                        otdOnTimePct: otdCount > 0 ? Math.round((onTimeCount / otdCount) * 100) : null,
-                        data: points
-                    }
-                };
-            };
-            const scopes = {
-                all: summarize(7, null),   // no 2025 baseline exists for Lines 5-7
-                l14: summarize(4, TOTAL_PAST_AVG),
-            };
-
             const formattedCharts = [];
             for (let i = 1; i <= 7; i++) {
                 const chartPoints = [];
@@ -646,7 +646,7 @@
                   ];
 
             return {
-                scopes,
+                lineStats: lineOtdStats,
                 charts: formattedCharts,
                 heatmapWeeks: allWeekNums,
                 heatmapData,
@@ -830,7 +830,7 @@
                     <div className="fx-card">
                         <h3>Key features</h3>
                         <ul>
-                            <li><strong>All Lines / Lines 1–4 toggle</strong> — in the top bar. <em>All Lines</em> (the default) totals Lines 1–7. <em>Lines 1–4</em> limits the summary tiles, total chart, heatmap and line reports to Lines 1–4. The 2025 comparison only exists for Lines 1–4, so it appears only in that view. Printing follows whichever view is selected.</li>
+                            <li><strong>Lines menu</strong> — in the top bar. Tick or untick Line 1–7 to include or remove lines; <em>All Lines</em> and <em>Lines 1–4</em> are shortcuts. Everything follows your selection: summary tiles, total chart, heatmap, line reports, drill-downs and printed pages. The 2025 comparison only appears when every selected line is 1–4 (no history exists for Lines 5–7), and the year-over-year page always shows Lines 1–4 only. At least one line stays selected.</li>
                             <li><strong>Drill-down</strong> — click any bar on any chart to list every trailer completed that week, with its OTD and the other columns from your export.</li>
                             <li><strong>Exclude Most Recent Week</strong> — removes the newest week from the charts, averages, KPI tiles, heatmap and drill-downs. OTD figures still include every trailer in the file. Printed pages note when a week was excluded.</li>
                             <li><strong>Print</strong> — opens the print dialog in a new window, landscape, one section per page, each with the Fontaine header. The printed heatmap shows the last {PRINT_HEATMAP_WEEKS} weeks; the screen shows all of them.</li>
@@ -905,7 +905,18 @@
 
             const [dashboardData, setDashboardData] = useState(initialData);
             const [excludeLastWeek, setExcludeLastWeek] = useState(false);
-            const [lineScope, setLineScope] = useState('all'); // 'all' = Lines 1–7, 'l14' = Lines 1–4 only
+            const [selectedLines, setSelectedLines] = useState([1, 2, 3, 4, 5, 6, 7]);
+            const [linesOpen, setLinesOpen] = useState(false);
+            const linesMenuRef = useRef(null);
+            useEffect(() => {
+                const close = (e) => { if (linesMenuRef.current && !linesMenuRef.current.contains(e.target)) setLinesOpen(false); };
+                document.addEventListener('mousedown', close);
+                return () => document.removeEventListener('mousedown', close);
+            }, []);
+            const toggleLine = (l) => setSelectedLines(prev => {
+                if (prev.includes(l)) return prev.length > 1 ? prev.filter(x => x !== l) : prev; // keep at least one line
+                return [...prev, l].sort((a, b) => a - b);
+            });
             const [drilldown, setDrilldown] = useState(null);
             const [error, setError] = useState(null);
             const [isDragging, setIsDragging] = useState(false);
@@ -914,17 +925,16 @@
             const [view, setView] = useState('dashboard'); // 'dashboard' | 'help'
 
             // Apply the line-scope toggle: summary figures, charts and heatmap rows follow it.
-            const scopeMaxLine = lineScope === 'l14' ? 4 : 7;
-            const scopeLabel = lineScope === 'l14' ? 'Lines 1–4' : 'All Lines';
+            const scopeLabel = describeLines(selectedLines);
             const scopedData = useMemo(() => {
-                if (!dashboardData || !dashboardData.scopes) return dashboardData; // older saved file: unchanged
+                if (!dashboardData || !dashboardData.lineStats) return dashboardData; // older saved file: unchanged
                 return {
                     ...dashboardData,
-                    ...dashboardData.scopes[lineScope],
-                    charts: dashboardData.charts.filter(c => c.line <= scopeMaxLine),
-                    heatmapData: dashboardData.heatmapData.filter(r => r.line <= scopeMaxLine),
+                    ...summarizeLines(dashboardData, selectedLines),
+                    charts: dashboardData.charts.filter(c => selectedLines.includes(c.line)),
+                    heatmapData: dashboardData.heatmapData.filter(r => selectedLines.includes(r.line)),
                 };
-            }, [dashboardData, lineScope, scopeMaxLine]);
+            }, [dashboardData, selectedLines]);
 
             // Derive display data — optionally strip the most recent week
             const displayData = useMemo(() => {
@@ -1227,9 +1237,25 @@
                         <div className="fx-nav-actions">
                             {dashboardData && view === 'dashboard' && (
                                 <>
-                                    <div className="fx-seg" role="group" aria-label="Lines shown">
-                                        <button className={lineScope === 'all' ? 'on' : ''} onClick={() => setLineScope('all')}>All Lines</button>
-                                        <button className={lineScope === 'l14' ? 'on' : ''} onClick={() => setLineScope('l14')}>Lines 1–4</button>
+                                    <div className="fx-lines" ref={linesMenuRef}>
+                                        <button className={`fx-navbtn ${linesOpen ? 'on' : ''}`} onClick={() => setLinesOpen(o => !o)} aria-expanded={linesOpen}>
+                                            Lines: {scopeLabel} ▾
+                                        </button>
+                                        {linesOpen && (
+                                            <div className="fx-lines-panel">
+                                                <div className="fx-lines-presets">
+                                                    <button onClick={() => setSelectedLines([1, 2, 3, 4, 5, 6, 7])}>All Lines</button>
+                                                    <button onClick={() => setSelectedLines([1, 2, 3, 4])}>Lines 1–4</button>
+                                                </div>
+                                                {[1, 2, 3, 4, 5, 6, 7].map(l => (
+                                                    <label key={l}>
+                                                        <input type="checkbox" checked={selectedLines.includes(l)} onChange={() => toggleLine(l)} />
+                                                        <span className="fx-dot" style={{ background: LINE_COLORS[l] }} />
+                                                        Line {l}
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        )}
                                     </div>
                                     <label className={`fx-navbtn ${excludeLastWeek ? 'on' : ''}`}>
                                         <input type="checkbox" checked={excludeLastWeek} onChange={e => setExcludeLastWeek(e.target.checked)} />
@@ -1469,7 +1495,7 @@
                                     <p className="fx-kpi-label">Most On-Time Line</p>
                                     <h2 className="fx-kpi-value" style={{ color: topLineColor }}>Line {displayData.topLine.id}</h2>
                                     <p className="fx-kpi-sub">{topLineSub}</p>
-                                    <p className="fx-kpi-sub2">Lowest avg OTD among {lineScope === 'l14' ? 'Lines 1–4' : 'Lines 1–7'}</p>
+                                    <p className="fx-kpi-sub2">Lowest avg OTD among the lines shown</p>
                                 </div>
                             </div>
 
@@ -1507,7 +1533,7 @@
                         </div>
                         <div className="print-chart-container total-chart w-full h-[320px]">
                             <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={displayData.totalChart.data} margin={{ top: 20, right: 10, left: -20, bottom: 0 }} style={{ cursor: 'pointer' }} onClick={(e) => { if (e && e.activePayload && e.activePayload[0]) { const pt = e.activePayload[0].payload; const combined = Array.from({ length: scopeMaxLine }, (_, k) => k + 1).flatMap(l => (displayData.trailerRecords || {})[`${l}_${pt.weekNum}`] || []); setDrilldown({ line: scopeLabel, week: pt.weekNum, records: combined, headers: displayData.drilldownHeaders || [] }); } }}>
+                            <BarChart data={displayData.totalChart.data} margin={{ top: 20, right: 10, left: -20, bottom: 0 }} style={{ cursor: 'pointer' }} onClick={(e) => { if (e && e.activePayload && e.activePayload[0]) { const pt = e.activePayload[0].payload; const combined = selectedLines.flatMap(l => (displayData.trailerRecords || {})[`${l}_${pt.weekNum}`] || []); setDrilldown({ line: scopeLabel, week: pt.weekNum, records: combined, headers: displayData.drilldownHeaders || [] }); } }}>
                                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={FX.border} />
                                 <XAxis dataKey="weekName" axisLine={false} tickLine={false} tick={axisTick} dy={10} />
                                 <YAxis axisLine={false} tickLine={false} tick={axisTick} label={{ value: 'Trailers Produced', angle: -90, position: 'insideLeft', offset: 25, fill: FX.muted, fontSize: 13 }} />
